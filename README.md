@@ -450,6 +450,85 @@ to it, capped by `KUMO_MAX_TABLES` (20 by default) and
 `KUMO_MAX_ROWS_PER_TABLE` (unlimited unless set). Review what that sends, and
 complete your organization's data review, before you enable it.
 
+## Eaton repo documentation
+
+This section describes the local Windows/Docker Desktop setup used for the
+Eaton CAB760 work. It is not the default deployment configuration above. The
+local release override is `.cache/compose.release.yaml`; keep local hostnames,
+credentials, and other environment-specific values out of committed files.
+
+### Reasoning and embedding models
+
+The current local setup uses separate model roles:
+
+| Role | Model | Responsibility |
+| --- | --- | --- |
+| `REASONING` | `gpt-oss:20b` | Interprets questions, plans or repairs SQL, and writes answers. |
+| `NON_REASONING` | `gpt-oss:20b` | Handles the configured non-reasoning language tasks. |
+| `EMBED` | `maternion/nemotron-3.5-embed:8b` | Embeds ontology/data text during ingestion and question text during retrieval. |
+
+Both roles use the local OpenAI-compatible Ollama API endpoint. The
+`REASONING_PROVIDER=openai` and `NON_REASONING_PROVIDER=openai` values choose
+the API client protocol; they do not send requests to OpenAI's cloud. The
+embedding model is configured for 2048 dimensions. Keep the same embedding
+model and dimensions for ingesting/indexing and for query-time retrieval.
+
+The embedding model's vectors are **not** passed into `gpt-oss`. At ingest,
+Auto Ontology stores vectors for terms, column attributes, and other searchable
+objects in PostgreSQL/pgvector. At question time, the embedding model turns the
+question into a vector and pgvector retrieves nearby objects. Auto Ontology
+uses the returned IDs to fetch human-readable descriptions, mappings, and
+semantic join paths, then supplies that text context to `gpt-oss`. The catalog
+and relationships are stored in the application's PostgreSQL schema; pgvector
+is the vector index, not a separate graph-database service.
+
+The query/data path is:
+
+1. The browser sends the question to the local Next.js frontend and API gateway.
+2. The backend asks the embedding endpoint to encode the search text and uses
+  pgvector to retrieve ontology/data candidates.
+3. The backend follows catalog mappings and applicable semantic relationships,
+  then gives the question and retrieved text/schema context to `gpt-oss`.
+4. The backend validates and executes generated SQL against the local DuckDB
+  CAB760 views, then returns the result through the frontend.
+
+Vectors only need to be compatible with vectors made by the same embedding
+model and dimensions in the index. They do not need to match `gpt-oss`'s token
+embeddings. The full Parquet file remains local and SQL executes against local
+DuckDB views. Prompts sent to the HPC Ollama service can contain the question,
+schema, selected samples, retrieved context, and query results used to formulate
+the answer.
+
+### Start after a Windows restart
+
+Docker Desktop is configured with restart policies for the persistent
+Auto-Ontology containers. After starting Docker Desktop, the `auto-ontology`
+Compose project should start automatically. If it is stopped, use the Docker
+Desktop **Containers** view:
+
+1. Find the `auto-ontology` project. Start `postgres` first and wait until it
+  reports healthy.
+2. Start `auto-ontology` and `auto-ontology-ingestion-service`; wait until both
+  report healthy.
+3. Start `auto-ontology-frontend` if it is not already running. The web UI is
+  available at <http://localhost:3000> and is published only on loopback.
+4. Leave the one-shot `auto-ontology-migrate` and
+  `auto-ontology-frontend-migrate` containers in their completed/exited state;
+  they are migration jobs, not long-running services.
+5. In a separate PowerShell terminal, start the SSH local forward to the
+  approved HPC Ollama host. Replace the placeholders with the user's SSH
+  account and host, then leave that terminal open:
+
+  ```powershell
+  ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 `
+    -L 127.0.0.1:11460:127.0.0.1:11462 <HPC_USER>@<HPC_HOST>
+  ```
+
+The Windows-side Ollama port is `11460`; the remote user-owned Ollama listener
+is on loopback port `11462`. The app containers reach the Windows forward via
+`host.docker.internal:11460`. Starting Docker containers does not start the SSH
+tunnel, and the tunnel does not start the containers.
+
 ## Benchmarks
 
 To run a text-to-SQL benchmark such as BIRD, refer to
